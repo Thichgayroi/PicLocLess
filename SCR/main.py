@@ -1,7 +1,7 @@
 import sys
 from PyQt5.QtWidgets import QApplication
 
-from app import App
+from ui_app import App
 
 if __name__ == '__main__':
     tab = QApplication(sys.argv)
