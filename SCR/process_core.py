@@ -14,7 +14,7 @@ def format_size(size_bytes):
     return f"{size_bytes / (1024 * 1024):.2f} MB"
 
 
-def _decode_exif_str(val):
+def clean_exif(val):
     if val is None:
         return ""
     if isinstance(val, bytes):
@@ -22,32 +22,32 @@ def _decode_exif_str(val):
     return str(val).strip().rstrip("\x00")
 
 
-def _rational_to_float(val):
+def phanso_to_float(val):
     if isinstance(val, tuple) and len(val) == 2:
-        num, den = val
-        return num / den if den else 0.0
+        tuso,mauso= val[0],val[1]
+        return tuso / mauso if mauso else 0.0
     if hasattr(val, "numerator") and hasattr(val, "denominator"):
         return val.numerator / val.denominator if val.denominator else 0.0
     return float(val)
 
 
-def _dms_to_decimal(dms, ref):
-    if not dms or len(dms) < 3:
+def dophutgiay_to_decimal(dophutgiay, huong):
+    if not dophutgiay or len(dophutgiay) < 3:
         return None
-    deg = _rational_to_float(dms[0])
-    minute = _rational_to_float(dms[1])
-    sec = _rational_to_float(dms[2])
-    coord = deg + (minute / 60.0) + (sec / 3600.0)
-    if ref in ("S", "W"):
-        coord = -coord
-    return round(coord, 6)
+    do = phanso_to_float(dophutgiay[0])
+    phut = phanso_to_float(dophutgiay[1])
+    giay = phanso_to_float(dophutgiay[2])
+    toado = do + (phut / 60.0) + (giay / 3600.0)
+    if huong in ("S", "W"):
+        toado = -toado
+    return round(toado, 6)
 
 
 def gen_image_details(path):
     info = {
         "has_gps": False,
-        "lat": "--",
-        "lon": "--",
+        "vido": "--",
+        "kinhdo": "--",
         "device": "--",
     }
     ext = os.path.splitext(path)[1].lower()
@@ -58,8 +58,8 @@ def gen_image_details(path):
             zeroth = exif_dict.get("0th", {})
             gps = exif_dict.get("GPS", {})
 
-            make_str = _decode_exif_str(zeroth.get(piexif.ImageIFD.Make))
-            model_str = _decode_exif_str(zeroth.get(piexif.ImageIFD.Model))
+            make_str = clean_exif(zeroth.get(piexif.ImageIFD.Make))
+            model_str = clean_exif(zeroth.get(piexif.ImageIFD.Model))
             device_parts = []
             if make_str:
                 device_parts.append(make_str)
@@ -68,30 +68,29 @@ def gen_image_details(path):
             if device_parts:
                 info["device"] = " ".join(device_parts)
 
-            lat_dms = gps.get(piexif.GPSIFD.GPSLatitude)
-            lat_ref_str = _decode_exif_str(gps.get(piexif.GPSIFD.GPSLatitudeRef, b"N")) or "N"
-            lon_dms = gps.get(piexif.GPSIFD.GPSLongitude)
-            lon_ref_str = _decode_exif_str(gps.get(piexif.GPSIFD.GPSLongitudeRef, b"E")) or "E"
+            vido_dophutgiay = gps.get(piexif.GPSIFD.GPSlatitude)
+            vido_huong_str = clean_exif(gps.get(piexif.GPSIFD.GPSlatitudeRef, b"N")) or "N"
+            kinhdo_dophutgiay = gps.get(piexif.GPSIFD.GPSLongitude)
+            kinhdo_huong_str = clean_exif(gps.get(piexif.GPSIFD.GPSLongitudeRef, b"E")) or "E"
 
-            lat_val = _dms_to_decimal(lat_dms, lat_ref_str)
-            lon_val = _dms_to_decimal(lon_dms, lon_ref_str)
+            vido_val = dophutgiay_to_decimal(vido_dophutgiay, vido_huong_str)
+            kinhdo_val = dophutgiay_to_decimal(kinhdo_dophutgiay, kinhdo_huong_str)
 
-            if lat_val is not None or lon_val is not None:
+            if vido_val is not None or kinhdo_val is not None:
                 info["has_gps"] = True
-                info["lat"] = f"{lat_val}° ({lat_ref_str})" if lat_val is not None else "--"
-                info["lon"] = f"{lon_val}° ({lon_ref_str})" if lon_val is not None else "--"
-            elif gps and (piexif.GPSIFD.GPSLatitude in gps or piexif.GPSIFD.GPSLongitude in gps):
+                info["vido"] = f"{vido_val}° ({vido_huong_str})" if vido_val is not None else "--"
+                info["kinhdo"] = f"{kinhdo_val}° ({kinhdo_huong_str})" if kinhdo_val is not None else "--"
+            elif gps and (piexif.GPSIFD.GPSlatitude in gps or piexif.GPSIFD.GPSLongitude in gps):
                 info["has_gps"] = True
             return info
         except Exception:
             pass
-
     try:
         with Image.open(path) as img:
             exif = img.getexif()
             if exif:
-                make_str = _decode_exif_str(exif.get(ExifTags.Base.Make))
-                model_str = _decode_exif_str(exif.get(ExifTags.Base.Model))
+                make_str = clean_exif(exif.get(ExifTags.Base.Make))
+                model_str = clean_exif(exif.get(ExifTags.Base.Model))
                 parts = [p for p in (make_str, model_str) if p]
                 if parts:
                     info["device"] = " ".join(dict.fromkeys(parts))
