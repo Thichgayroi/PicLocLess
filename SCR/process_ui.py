@@ -1,7 +1,7 @@
 import os
 from PyQt5 import uic
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QPixmap
+from PyQt5.QtGui import QBrush, QColor, QPixmap
 from PyQt5.QtWidgets import QFileDialog, QMainWindow, QTableWidgetItem
 
 from process_core import IMAGE_EXTS, check_gps_status, format_size, gen_image_details
@@ -17,6 +17,21 @@ class App(QMainWindow):
         self.btn_SFolder.clicked.connect(self.select_folder)
         self.btn_CPath.clicked.connect(self.browse_save_folder)
         self.tableWidget.cellClicked.connect(self.on_table_row_selected)
+
+    def make_status_item(self,text: str) -> QTableWidgetItem:
+        item = QTableWidgetItem(text)
+        item.setTextAlignment(Qt.AlignCenter)
+
+        if text == "Skipped":
+            item.setForeground(QBrush(QColor("#888888")))  # xám nhạt
+        elif text == "Ready":
+            item.setForeground(QBrush(QColor("#2E7D32")))  # xanh lá
+        elif text == "GPS Removed":
+            item.setForeground(QBrush(QColor("#1565C0")))  # xanh dương
+        elif text.startswith("Error"):
+            item.setForeground(QBrush(QColor("#C62828")))  # đỏ
+
+        return item
 
     def _add_paths(self, candidate_paths):
         added_count = 0
@@ -71,8 +86,14 @@ class App(QMainWindow):
 
     def refresh_table(self):
         self.tableWidget.setRowCount(len(self.image_paths))
-
         for row, path in enumerate(self.image_paths):
+            gps_status=check_gps_status(path)
+            if gps_status == "N/A":
+                status_text = "Error"
+            elif gps_status == "No":
+                status_text = "Skipped"
+            else:
+                status_text = "Ready"
             stt_item = QTableWidgetItem(str(row + 1))
             name_item = QTableWidgetItem(os.path.basename(path))
             name_item.setToolTip(path)
@@ -83,8 +104,10 @@ class App(QMainWindow):
                 size_text = "--"
 
             size_item = QTableWidgetItem(size_text)
-            gps_item = QTableWidgetItem(check_gps_status(path))
-            status_item = QTableWidgetItem("Ready")
+            gps_item = QTableWidgetItem(gps_status)
+
+            status_item = self.make_status_item(status_text)
+            self.tableWidget.setItem(row, 4, status_item)
 
             stt_item.setTextAlignment(Qt.AlignCenter)
             size_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -119,8 +142,8 @@ class App(QMainWindow):
 
         gps_text = (
             f"Status:    {'GPS Found' if details['has_gps'] else 'No GPS'}\n"
-            f"Latitude:  {details['lat']}\n"
-            f"Longitude: {details['lon']}\n"
+            f"Latitude:  {details['vido']}\n"
+            f"Longitude: {details['kinhdo']}\n"
             f"Device:    {details['device']}"
         )
         self.lbl_gps_details.setText(gps_text)
