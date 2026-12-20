@@ -149,22 +149,22 @@ class ImageTableModel(QAbstractTableModel):
         self.endInsertRows()
 
     def update_details(self, row: int, details: Optional[dict], auto_check_gps: bool = False):
-            if row < 0 or row >= len(self.entries):
-                return
-            entry = self.entries[row]
-            if details is None:
-                entry.gps_status, entry.status_text, entry.checkable, entry.checked = (
-                    "N/A", "Error", False, False
-                )
-            elif details.get("has_gps"):
-                entry.gps_status, entry.status_text, entry.checkable, entry.checked = (
-                    "Yes", "Ready", True, auto_check_gps
-                )
-            else:
-                entry.gps_status, entry.status_text, entry.checkable, entry.checked = (
-                    "No", "Skipped", False, False
-                )
-            self.dataChanged.emit(self.index(row, 0), self.index(row, 4))
+        if row < 0 or row >= len(self.entries):
+            return
+        entry = self.entries[row]
+        if details is None:
+            entry.gps_status, entry.status_text, entry.checkable, entry.checked = (
+                "N/A", "Error", False, False
+            )
+        elif details.get("has_gps"):
+            entry.gps_status, entry.status_text, entry.checkable, entry.checked = (
+                "Yes", "Ready", True, auto_check_gps
+            )
+        else:
+            entry.gps_status, entry.status_text, entry.checkable, entry.checked = (
+                "No", "Skipped", False, False
+            )
+        self.dataChanged.emit(self.index(row, 0), self.index(row, 4))
 
     def update_strip_result(
         self, row: int, gps_status: str, status_text: str, has_gps_after: bool
