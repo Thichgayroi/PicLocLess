@@ -5,7 +5,7 @@ from typing import Optional
 
 from PyQt5 import uic
 from PyQt5.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor
+from PyQt5.QtGui import QBrush, QColor, QIcon
 from PyQt5.QtWidgets import (
     QFileDialog,
     QHeaderView,
@@ -46,7 +46,8 @@ class UiBindings:
         }
         missing = [name for name in required if not hasattr(win, name)]
         if missing:
-            raise RuntimeError(f"main.ui thiếu widget bắt buộc: {', '.join(missing)}")
+            raise RuntimeError(
+                f"main.ui thiếu widget bắt buộc: {', '.join(missing)}")
         return cls(
             status_label=win.label_7,
             backup_path_edit=win.lineEdit_bakupPath,
@@ -194,7 +195,8 @@ class ImageTableModel(QAbstractTableModel):
         entry = self.entries[row]
         entry.gps_status = gps_status
         entry.status_text = status_text
-        blocked = status_text in self.UNCHECKABLE_STATUSES or status_text.startswith("Error")
+        blocked = status_text in self.UNCHECKABLE_STATUSES or status_text.startswith(
+            "Error")
         entry.checkable = (not blocked) and has_gps_after
         if not entry.checkable:
             entry.checked = False
@@ -273,6 +275,7 @@ class App(QMainWindow):
         super().__init__()
         ui_path = self._resolve_ui_path()
         uic.loadUi(str(ui_path), self)
+        self.setWindowIcon(QIcon("./UI/icon.png"))
         self.ui = UiBindings.from_window(self)
 
         self.image_paths: list[str] = []
@@ -285,7 +288,8 @@ class App(QMainWindow):
         self.ui.backup_path_edit.setText(self._default_backup_folder())
         self.strip_coord = StripCoordinator(
             default_backup_dir=self._default_backup_folder(),
-            filter_fn=lambda entries: filter_gps_entries(entries, self._get_cached_details),
+            filter_fn=lambda entries: filter_gps_entries(
+                entries, self._get_cached_details),
         )
 
         self.table_model = ImageTableModel(self)
@@ -321,7 +325,8 @@ class App(QMainWindow):
         return os.path.normpath(str((here.parent / "backup").resolve()))
 
     def _setup_ui_constraints(self):
-        self.lbl_preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.lbl_preview.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.lbl_preview.setFixedHeight(210)
         self.lbl_preview.setScaledContents(False)
         self.lbl_preview.setAlignment(Qt.AlignCenter)
@@ -330,8 +335,10 @@ class App(QMainWindow):
         self.lbl_file.setWordWrap(False)
         self.lbl_file.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-        self.grpGpsDetails.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.lbl_gps_details.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.grpGpsDetails.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.lbl_gps_details.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         header = self.tableView.horizontalHeader()
         header.setStretchLastSection(False)
@@ -346,15 +353,18 @@ class App(QMainWindow):
         self.btn_Add.clicked.connect(self.Add_Picture)
         self.btn_SFolder.clicked.connect(self.select_folder)
         self.btn_CPath.clicked.connect(self.browse_save_folder)
-        self.tableView.clicked.connect(lambda idx: self.on_table_row_selected(idx.row()))
+        self.tableView.clicked.connect(
+            lambda idx: self.on_table_row_selected(idx.row()))
         if self.tableView.selectionModel() is not None:
             self.tableView.selectionModel().currentRowChanged.connect(
                 lambda cur, _: self.on_table_row_selected(cur.row())
             )
         self.ui.btn_delete_selected.clicked.connect(self.delete_gps_selected)
         self.ui.btn_delete_all.clicked.connect(self.delete_gps_all)
-        self.btn_CheckAll.clicked.connect(lambda: self.table_model.set_all_checks(True))
-        self.btn_UncheckAll.clicked.connect(lambda: self.table_model.set_all_checks(False))
+        self.btn_CheckAll.clicked.connect(
+            lambda: self.table_model.set_all_checks(True))
+        self.btn_UncheckAll.clicked.connect(
+            lambda: self.table_model.set_all_checks(False))
         self.mainSplitter.splitterMoved.connect(
             lambda *_: QTimer.singleShot(0, self.preview.refresh)
         )
@@ -389,7 +399,8 @@ class App(QMainWindow):
                 size_text = format_size(os.path.getsize(norm_path))
             except OSError:
                 size_text = "--"
-            new_entries.append(ImageEntry(path=norm_path, key=key, size_text=size_text))
+            new_entries.append(ImageEntry(
+                path=norm_path, key=key, size_text=size_text))
 
         added_count = len(new_entries)
         if added_count > 0:
@@ -406,12 +417,14 @@ class App(QMainWindow):
 
     def Add_Picture(self):
         file_filter = "Images (*.jpg *.jpeg *.png *.webp *.tif *.tiff);;All Files (*)"
-        files, _ = QFileDialog.getOpenFileNames(self, "Select Images", "", file_filter)
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Select Images", "", file_filter)
         if files:
             self._add_paths(files)
 
     def select_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Select Image Folder", "")
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Image Folder", "")
         if folder:
             self._add_paths(collect_image_paths(folder))
 
@@ -422,7 +435,8 @@ class App(QMainWindow):
             if current_dir and os.path.isdir(current_dir)
             else self._default_backup_folder()
         )
-        folder = QFileDialog.getExistingDirectory(self, "Select Save Folder", start_dir)
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Save Folder", start_dir)
         if folder:
             self.ui.backup_path_edit.setText(os.path.normpath(folder))
 
@@ -442,7 +456,8 @@ class App(QMainWindow):
         if self._worker_thread is not None and self._worker_thread.isRunning():
             if self._worker is not None:
                 try:
-                    self._worker.item_done.disconnect(self._on_worker_item_done)
+                    self._worker.item_done.disconnect(
+                        self._on_worker_item_done)
                     self._worker.progress.disconnect(self._on_worker_progress)
                     self._worker.finished.disconnect()
                 except (TypeError, RuntimeError):
@@ -478,8 +493,10 @@ class App(QMainWindow):
         if not job.targets:
             self.progressBar.setRange(0, 1)
             self.progressBar.setValue(1)
-            self.ui.status_label.setText(f"Skipped all ({job.skipped_count} images had no GPS)")
-            QMessageBox.information(self, "Info", "No images with GPS to process.")
+            self.ui.status_label.setText(
+                f"Skipped all ({job.skipped_count} images had no GPS)")
+            QMessageBox.information(
+                self, "Info", "No images with GPS to process.")
             return
 
         self._set_busy(True)
@@ -514,7 +531,8 @@ class App(QMainWindow):
         entry = self.table_model.entries[row]
         path = entry.path
         ok = not status_text.startswith("Error")
-        normalized_gps, has_gps_after = compute_post_strip_state(ok, status_text, in_place)
+        normalized_gps, has_gps_after = compute_post_strip_state(
+            ok, status_text, in_place)
 
         if ok and in_place and status_text == "GPS Removed":
             self._metadata_cache.mark_gps_removed(path)
@@ -539,7 +557,8 @@ class App(QMainWindow):
         if self._closing:
             return
         self.progressBar.setValue(current)
-        self.ui.status_label.setText(f"Processing {current}/{total}: {filename}")
+        self.ui.status_label.setText(
+            f"Processing {current}/{total}: {filename}")
 
     def _on_worker_finished(
         self,
@@ -586,7 +605,8 @@ class App(QMainWindow):
         if total == 0:
             return
         entries = self._collect_entries(list(range(total)))
-        ready_entries, _ = filter_gps_entries(entries, self._get_cached_details)
+        ready_entries, _ = filter_gps_entries(
+            entries, self._get_cached_details)
         if not ready_entries:
             QMessageBox.information(self, "Info", "No images with GPS found.")
             return

@@ -25,6 +25,16 @@
   <property name="windowTitle">
    <string>PicLocLess v1.0 - Picture Location-less</string>
   </property>
+  <property name="windowIcon">
+   <iconset>
+    <normaloff>../../../../logo.png</normaloff>../../../../logo.png</iconset>
+  </property>
+  <property name="iconSize">
+   <size>
+    <width>32</width>
+    <height>64</height>
+   </size>
+  </property>
   <widget class="QWidget" name="centralwidget">
    <layout class="QVBoxLayout" name="mainVerticalLayout">
     <property name="spacing">
@@ -70,6 +80,9 @@
            <width>95</width>
            <height>26</height>
           </size>
+         </property>
+         <property name="toolTip">
+          <string>Support: JPG/JPEG (Excellent), TIFF (Good), WebP (Fair), PNG (Weak)</string>
          </property>
          <property name="text">
           <string>Add Images...</string>
@@ -288,6 +301,19 @@
 Latitude:  --
 Longitude: --
 Device:    --</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QLabel" name="lbl_support_legend">
+             <property name="styleSheet">
+              <string notr="true">color: palette(darkText); font-size: 8pt;</string>
+             </property>
+             <property name="text">
+              <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;&lt;span style=&quot; font-weight:600; color:#16a34a;&quot;&gt;-Excellent (JPG,JPEG) &lt;/span&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&quot; font-weight:600; color:#2563eb;&quot;&gt;-Good (TIFF,TIF) &lt;/span&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&quot; font-weight:600; color:#d97706;&quot;&gt;-Fair (WebP) &lt;/span&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&quot; font-weight:600; color:#d02424;&quot;&gt;-Weak (PNG)&lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
              </property>
              <property name="wordWrap">
               <bool>true</bool>
