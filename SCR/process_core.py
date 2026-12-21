@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import os
 import shutil
 import tempfile
@@ -6,17 +7,41 @@ from typing import Callable, Optional
 import piexif
 from PIL import ExifTags, Image
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
-EXIF_EXTS = {".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
-JPEG_EXTS = {".jpg", ".jpeg"}
-WEBP_EXTS = {".webp"}
-TIFF_EXTS = {".tif", ".tiff"}
 
-_PIL_FMT_MAP = {
-    ".png": "PNG",
-    ".webp": "WEBP",
-    ".tif": "TIFF",
-    ".tiff": "TIFF",
+@dataclass(frozen=True)
+class FormatSpec:
+    pil_format: Optional[str]
+    lossless_jpeg: bool = False
+    supports_exif_kwarg: bool = False
+    preserve_webp_info: bool = False
+    preserve_tiff_compression: bool = False
+
+
+FORMAT_SPECS: dict[str, FormatSpec] = {
+    ".jpg": FormatSpec(pil_format="JPEG", lossless_jpeg=True),
+    ".jpeg": FormatSpec(pil_format="JPEG", lossless_jpeg=True),
+    ".png": FormatSpec(pil_format="PNG", supports_exif_kwarg=False),
+    ".webp": FormatSpec(
+        pil_format="WEBP",
+        supports_exif_kwarg=True,
+        preserve_webp_info=True,
+    ),
+    ".tif": FormatSpec(
+        pil_format="TIFF",
+        supports_exif_kwarg=True,
+        preserve_tiff_compression=True,
+    ),
+    ".tiff": FormatSpec(
+        pil_format="TIFF",
+        supports_exif_kwarg=True,
+        preserve_tiff_compression=True,
+    ),
+}
+
+IMAGE_EXTS = set(FORMAT_SPECS.keys())
+JPEG_EXTS = {ext for ext, spec in FORMAT_SPECS.items() if spec.lossless_jpeg}
+EXIF_EXTS = {
+    ext for ext, spec in FORMAT_SPECS.items() if spec.lossless_jpeg or spec.supports_exif_kwarg
 }
 
 _PIEXIF_FALLBACK_ERRORS = (
@@ -245,21 +270,47 @@ def _unique_dest_path(dest_dir: str, filename: str) -> str:
         idx += 1
 
 
-def _atomic_replace_with_temp(target_path: str, work_fn: Callable[[str], None]) -> None:
+def _remove_file_quietly(path: str) -> None:
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _atomic_replace_with_temp(
+    target_path: str,
+    work_fn: Callable[[str], None],
+    suffix: str = "",
+) -> None:
     target_dir = os.path.dirname(target_path)
-    fd, tmp_path = tempfile.mkstemp(prefix=".gps_tmp_", dir=target_dir)
+    fd, tmp_path = tempfile.mkstemp(prefix=".gps_tmp_", suffix=suffix, dir=target_dir)
     os.close(fd)
     try:
         shutil.copy2(target_path, tmp_path)
         work_fn(tmp_path)
         os.replace(tmp_path, target_path)
     except Exception:
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+        _remove_file_quietly(tmp_path)
         raise
+
+
+def _backup_source_file(src_abs: str, backup_dir: str, src_dir: str) -> None:
+    resolved_backup_dir = (
+        os.path.abspath(backup_dir)
+        if backup_dir.strip()
+        else os.path.join(src_dir, "backup")
+    )
+    try:
+        os.makedirs(resolved_backup_dir, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError("Backup folder failed") from exc
+
+    try:
+        dest = _unique_dest_path(resolved_backup_dir, os.path.basename(src_abs))
+        shutil.copy2(src_abs, dest)
+    except OSError as exc:
+        raise RuntimeError("Backup copy failed") from exc
 
 
 def _strip_jpeg_lossless(src_abs: str, delete_gps_only: bool) -> None:
@@ -278,47 +329,48 @@ def _strip_jpeg_lossless(src_abs: str, delete_gps_only: bool) -> None:
     _atomic_replace_with_temp(src_abs, _apply_to_file)
 
 
-def _save_pil_preserving_compression(
-    src_abs: str,
-    pil_fmt: str,
-    delete_gps_only: bool,
-) -> None:
+def _build_pil_save_kwargs(img: Image.Image, spec: FormatSpec, delete_gps_only: bool) -> dict:
+    kwargs: dict = {}
+
+    if spec.preserve_webp_info:
+        if "lossless" in img.info:
+            kwargs["lossless"] = bool(img.info["lossless"])
+        if "quality" in img.info:
+            kwargs["quality"] = img.info["quality"]
+    elif spec.preserve_tiff_compression:
+        compression = img.info.get("compression")
+        if compression:
+            kwargs["compression"] = compression
+
+    if not spec.supports_exif_kwarg:
+        return kwargs
+
+    if not delete_gps_only:
+        # Xóa toàn bộ EXIF khi người dùng không chọn "delete GPS only"
+        kwargs["exif"] = b""
+        return kwargs
+
+    exif = img.getexif()
+    if exif:
+        if ExifTags.IFD.GPSInfo in exif:
+            del exif[ExifTags.IFD.GPSInfo]
+        kwargs["exif"] = exif.tobytes()
+    elif "exif" in img.info:
+        kwargs["exif"] = b""
+
+    return kwargs
+
+
+def _strip_pil_image(src_abs: str, spec: FormatSpec, delete_gps_only: bool) -> None:
     ext = os.path.splitext(src_abs)[1].lower()
-    with Image.open(src_abs) as img:
-        kwargs = {}
 
-        if ext in WEBP_EXTS:
-            if "lossless" in img.info:
-                kwargs["lossless"] = bool(img.info["lossless"])
-            if "quality" in img.info:
-                kwargs["quality"] = img.info["quality"]
-        elif ext in TIFF_EXTS:
-            compression = img.info.get("compression")
-            if compression:
-                kwargs["compression"] = compression
+    def _save_to_temp(tmp_path: str) -> None:
+        with Image.open(src_abs) as img:
+            img.info.pop("exif", None)
+            kwargs = _build_pil_save_kwargs(img, spec, delete_gps_only)
+            img.save(tmp_path, format=spec.pil_format, **kwargs)
 
-        if delete_gps_only:
-            exif = img.getexif()
-            if exif:
-                if ExifTags.IFD.GPSInfo in exif:
-                    del exif[ExifTags.IFD.GPSInfo]
-                exif_bytes = exif.tobytes()
-                if exif_bytes:
-                    kwargs["exif"] = exif_bytes
-
-        target_dir = os.path.dirname(src_abs)
-        fd, tmp_path = tempfile.mkstemp(prefix=".gps_tmp_", suffix=ext, dir=target_dir)
-        os.close(fd)
-        try:
-            img.save(tmp_path, format=pil_fmt, **kwargs)
-            os.replace(tmp_path, src_abs)
-        except Exception:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            raise
+    _atomic_replace_with_temp(src_abs, _save_to_temp, suffix=ext)
 
 
 def strip_gps_from_image(
@@ -332,33 +384,21 @@ def strip_gps_from_image(
 
     src_abs = os.path.abspath(src_path)
     src_dir = os.path.dirname(src_abs)
-    fname = os.path.basename(src_abs)
+    spec = FORMAT_SPECS.get(os.path.splitext(src_abs)[1].lower())
+    if spec is None or not spec.pil_format:
+        return False, "Error: Format", False
 
     if backup:
-        resolved_backup_dir = (
-            os.path.abspath(backup_dir)
-            if backup_dir.strip()
-            else os.path.join(src_dir, "backup")
-        )
         try:
-            os.makedirs(resolved_backup_dir, exist_ok=True)
-            shutil.copy2(src_abs, _unique_dest_path(resolved_backup_dir, fname))
-        except Exception:
-            return False, "Error: Backup folder failed", False
-
-
-    ext = os.path.splitext(src_abs)[1].lower()
+            _backup_source_file(src_abs, backup_dir, src_dir)
+        except RuntimeError as exc:
+            return False, f"Error: {exc}", False
 
     try:
-        if ext in JPEG_EXTS:
+        if spec.lossless_jpeg:
             _strip_jpeg_lossless(src_abs, delete_gps_only)
-            return True, "GPS Removed", True
-
-        pil_fmt = _PIL_FMT_MAP.get(ext)
-        if not pil_fmt:
-            return False, "Error: Format", False
-
-        _save_pil_preserving_compression(src_abs, pil_fmt, delete_gps_only)
+        else:
+            _strip_pil_image(src_abs, spec, delete_gps_only)
         return True, "GPS Removed", True
     except Exception as exc:
         return False, f"Error: {type(exc).__name__}", False

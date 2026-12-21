@@ -1,4 +1,3 @@
-from collections import OrderedDict
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -6,7 +5,7 @@ from typing import Optional
 
 from PyQt5 import uic
 from PyQt5.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QFontMetrics, QPixmap
+from PyQt5.QtGui import QBrush, QColor
 from PyQt5.QtWidgets import (
     QFileDialog,
     QHeaderView,
@@ -15,6 +14,7 @@ from PyQt5.QtWidgets import (
     QSizePolicy,
 )
 
+from preview_controller import PreviewController
 from process_core import (
     collect_image_paths,
     filter_gps_entries,
@@ -22,6 +22,39 @@ from process_core import (
     gen_image_details,
     strip_gps_from_image,
 )
+from strip_coordinator import MetadataCache, StripCoordinator, compute_post_strip_state
+
+
+@dataclass(frozen=True)
+class UiBindings:
+    status_label: object
+    backup_path_edit: object
+    btn_delete_selected: object
+    btn_delete_all: object
+    chk_delete_gps_only: object
+    chk_backup: object
+
+    @classmethod
+    def from_window(cls, win: QMainWindow) -> "UiBindings":
+        required = {
+            "label_7": "status_label",
+            "lineEdit_bakupPath": "backup_path_edit",
+            "btn_DelGPSsele": "btn_delete_selected",
+            "btn_DelGPSall": "btn_delete_all",
+            "ckbox_delOnly": "chk_delete_gps_only",
+            "ckbox_backup": "chk_backup",
+        }
+        missing = [name for name in required if not hasattr(win, name)]
+        if missing:
+            raise RuntimeError(f"main.ui thiếu widget bắt buộc: {', '.join(missing)}")
+        return cls(
+            status_label=win.label_7,
+            backup_path_edit=win.lineEdit_bakupPath,
+            btn_delete_selected=win.btn_DelGPSsele,
+            btn_delete_all=win.btn_DelGPSall,
+            chk_delete_gps_only=win.ckbox_delOnly,
+            chk_backup=win.ckbox_backup,
+        )
 
 
 @dataclass
@@ -69,60 +102,47 @@ class ImageTableModel(QAbstractTableModel):
 
         row = index.row()
         col = index.column()
-
-        if not (0 <= row < len(self.entries)):
-            return None
-
-        if not (0 <= col < 5):
+        if not (0 <= row < len(self.entries)) or not (0 <= col < 5):
             return None
 
         entry = self.entries[row]
 
-        # Hiển thị dữ liệu
         if role == Qt.DisplayRole:
             if col == 0:
                 return str(row + 1)
-            elif col == 1:
+            if col == 1:
                 return os.path.basename(entry.path)
-            elif col == 2:
+            if col == 2:
                 return entry.size_text
-            elif col == 3:
+            if col == 3:
                 return entry.gps_status
-            elif col == 4:
+            if col == 4:
                 return entry.status_text
 
-        # Tooltip hiển thị đường dẫn đầy đủ
         elif role == Qt.ToolTipRole and col == 1:
             return entry.path
 
-        # Checkbox
         elif role == Qt.CheckStateRole and col == 0:
             if not entry.checkable:
                 return None
-
             return Qt.Checked if entry.checked else Qt.Unchecked
 
-        # Căn chỉnh nội dung
         elif role == Qt.TextAlignmentRole:
             if col == 0:
                 return int(Qt.AlignLeft | Qt.AlignVCenter)
-            elif col == 2:
+            if col == 2:
                 return int(Qt.AlignRight | Qt.AlignVCenter)
-            elif col in (3, 4):
+            if col in (3, 4):
                 return int(Qt.AlignCenter)
 
-        # Màu chữ trạng thái
         elif role == Qt.ForegroundRole and col == 4:
             if entry.status_text == "Skipped":
                 return QBrush(QColor("#888888"))
-
-            elif entry.status_text == "Ready":
+            if entry.status_text == "Ready":
                 return QBrush(QColor("#2E7D32"))
-
-            elif entry.status_text in ("Removed", "GPS Removed"):
+            if entry.status_text in ("Removed", "GPS Removed"):
                 return QBrush(QColor("#1565C0"))
-
-            elif entry.status_text.startswith("Error"):
+            if entry.status_text.startswith("Error"):
                 return QBrush(QColor("#C62828"))
 
         return None
@@ -174,8 +194,7 @@ class ImageTableModel(QAbstractTableModel):
         entry = self.entries[row]
         entry.gps_status = gps_status
         entry.status_text = status_text
-        blocked = status_text in self.UNCHECKABLE_STATUSES or status_text.startswith(
-            "Error")
+        blocked = status_text in self.UNCHECKABLE_STATUSES or status_text.startswith("Error")
         entry.checkable = (not blocked) and has_gps_after
         if not entry.checkable:
             entry.checked = False
@@ -254,26 +273,33 @@ class App(QMainWindow):
         super().__init__()
         ui_path = self._resolve_ui_path()
         uic.loadUi(str(ui_path), self)
+        self.ui = UiBindings.from_window(self)
 
         self.image_paths: list[str] = []
-        self.lineEdit_bakupPath.setText(self._default_backup_folder())
         self._image_path_keys: set[str] = set()
-        self._details_cache: dict[str, tuple[float, dict]] = {}
-        self._preview_cache: OrderedDict[tuple[str,
-            int, int], QPixmap] = OrderedDict()
-        self._current_preview_path: Optional[str] = None
-        self._pending_preview_row: Optional[int] = None
+        self._metadata_cache = MetadataCache()
         self._worker_thread: Optional[QThread] = None
         self._worker: Optional[StripWorker] = None
         self._closing = False
 
+        self.ui.backup_path_edit.setText(self._default_backup_folder())
+        self.strip_coord = StripCoordinator(
+            default_backup_dir=self._default_backup_folder(),
+            filter_fn=lambda entries: filter_gps_entries(entries, self._get_cached_details),
+        )
+
         self.table_model = ImageTableModel(self)
         self.tableView.setModel(self.table_model)
 
-        self._preview_timer = QTimer(self)
-        self._preview_timer.setSingleShot(True)
-        self._preview_timer.setInterval(60)
-        self._preview_timer.timeout.connect(self._apply_pending_preview)
+        self.preview = PreviewController(
+            lbl_file=self.lbl_file,
+            lbl_preview=self.lbl_preview,
+            lbl_gps_details=self.lbl_gps_details,
+            cache_key_fn=MetadataCache.norm_key,
+            details_loader=self._get_cached_details,
+            cache_limit=self._PREVIEW_CACHE_LIMIT,
+            parent=self,
+        )
 
         self._setup_ui_constraints()
         self._connect_signals()
@@ -290,13 +316,12 @@ class App(QMainWindow):
                 return candidate
         return candidates[0]
 
-    @staticmethod
-    def _cache_key(path: str) -> str:
-        return os.path.normcase(os.path.abspath(path))
+    def _default_backup_folder(self) -> str:
+        here = Path(__file__).resolve().parent
+        return os.path.normpath(str((here.parent / "backup").resolve()))
 
     def _setup_ui_constraints(self):
-        self.lbl_preview.setSizePolicy(
-            QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.lbl_preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.lbl_preview.setFixedHeight(210)
         self.lbl_preview.setScaledContents(False)
         self.lbl_preview.setAlignment(Qt.AlignCenter)
@@ -305,10 +330,8 @@ class App(QMainWindow):
         self.lbl_file.setWordWrap(False)
         self.lbl_file.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-        self.grpGpsDetails.setSizePolicy(
-            QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.lbl_gps_details.setSizePolicy(
-            QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.grpGpsDetails.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.lbl_gps_details.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         header = self.tableView.horizontalHeader()
         header.setStretchLastSection(False)
@@ -323,20 +346,17 @@ class App(QMainWindow):
         self.btn_Add.clicked.connect(self.Add_Picture)
         self.btn_SFolder.clicked.connect(self.select_folder)
         self.btn_CPath.clicked.connect(self.browse_save_folder)
-        self.tableView.clicked.connect(
-            lambda idx: self.on_table_row_selected(idx.row()))
+        self.tableView.clicked.connect(lambda idx: self.on_table_row_selected(idx.row()))
         if self.tableView.selectionModel() is not None:
             self.tableView.selectionModel().currentRowChanged.connect(
                 lambda cur, _: self.on_table_row_selected(cur.row())
             )
-        self.btn_DelGPSsele.clicked.connect(self.delete_gps_selected)
-        self.btn_DelGPSall.clicked.connect(self.delete_gps_all)
-        self.btn_CheckAll.clicked.connect(
-            lambda: self.table_model.set_all_checks(True))
-        self.btn_UncheckAll.clicked.connect(
-            lambda: self.table_model.set_all_checks(False))
+        self.ui.btn_delete_selected.clicked.connect(self.delete_gps_selected)
+        self.ui.btn_delete_all.clicked.connect(self.delete_gps_all)
+        self.btn_CheckAll.clicked.connect(lambda: self.table_model.set_all_checks(True))
+        self.btn_UncheckAll.clicked.connect(lambda: self.table_model.set_all_checks(False))
         self.mainSplitter.splitterMoved.connect(
-            lambda *_: QTimer.singleShot(0, self._refresh_current_preview)
+            lambda *_: QTimer.singleShot(0, self.preview.refresh)
         )
 
     def _set_busy(self, busy: bool):
@@ -346,59 +366,21 @@ class App(QMainWindow):
             self.btn_CPath,
             self.btn_CheckAll,
             self.btn_UncheckAll,
-            self.btn_DelGPSsele,
-            self.btn_DelGPSall,
-            self.ckbox_delOnly,
-            self.ckbox_backup,
+            self.ui.btn_delete_selected,
+            self.ui.btn_delete_all,
+            self.ui.chk_delete_gps_only,
+            self.ui.chk_backup,
         ):
             widget.setEnabled(not busy)
 
     def _get_cached_details(self, path: str, force_refresh: bool = False) -> Optional[dict]:
-        key = self._cache_key(path)
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            self._details_cache.pop(key, None)
-            return None
-
-        cached = self._details_cache.get(key)
-        if not force_refresh and cached is not None and cached[0] == mtime:
-            return cached[1]
-
-        details = gen_image_details(path)
-        self._details_cache[key] = (mtime, details)
-        return details
-
-    def _mark_cache_gps_removed(self, path: str) -> None:
-        key = self._cache_key(path)
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            self._details_cache.pop(key, None)
-            return
-
-        prev = self._details_cache.get(key)
-        device = prev[1].get("device", "--") if prev else "--"
-        cleared = {
-            "has_gps": False,
-            "vido": "--",
-            "kinhdo": "--",
-            "lat": None,
-            "lon": None,
-            "device": device,
-        }
-        self._details_cache[key] = (mtime, cleared)
-
-    def _invalidate_preview_cache_for_path(self, path: str) -> None:
-        key = self._cache_key(path)
-        for k in [k for k in self._preview_cache if k[0] == key]:
-            self._preview_cache.pop(k, None)
+        return self._metadata_cache.get(path, gen_image_details, force_refresh=force_refresh)
 
     def _add_paths(self, candidate_paths):
         new_entries: list[ImageEntry] = []
         for path in candidate_paths:
             norm_path = os.path.normpath(path)
-            key = self._cache_key(norm_path)
+            key = MetadataCache.norm_key(norm_path)
             if key in self._image_path_keys:
                 continue
             self._image_path_keys.add(key)
@@ -407,8 +389,7 @@ class App(QMainWindow):
                 size_text = format_size(os.path.getsize(norm_path))
             except OSError:
                 size_text = "--"
-            new_entries.append(ImageEntry(
-                path=norm_path, key=key, size_text=size_text))
+            new_entries.append(ImageEntry(path=norm_path, key=key, size_text=size_text))
 
         added_count = len(new_entries)
         if added_count > 0:
@@ -419,115 +400,45 @@ class App(QMainWindow):
                 details = self._get_cached_details(entry.path)
                 self.table_model.update_details(row, details)
 
-        self.label_7.setText(
-            f"Loaded {len(self.image_paths)} images (+{added_count} new)")
+        self.ui.status_label.setText(
+            f"Loaded {len(self.image_paths)} images (+{added_count} new)"
+        )
 
     def Add_Picture(self):
         file_filter = "Images (*.jpg *.jpeg *.png *.webp *.tif *.tiff);;All Files (*)"
-        files, _ = QFileDialog.getOpenFileNames(
-            self, "Select Images", "", file_filter)
+        files, _ = QFileDialog.getOpenFileNames(self, "Select Images", "", file_filter)
         if files:
             self._add_paths(files)
 
     def select_folder(self):
-        folder = QFileDialog.getExistingDirectory(
-            self, "Select Image Folder", "")
+        folder = QFileDialog.getExistingDirectory(self, "Select Image Folder", "")
         if folder:
             self._add_paths(collect_image_paths(folder))
 
-    def _default_backup_folder(self) -> str:
-        here = Path(__file__).resolve().parent
-        return os.path.normpath(str((here.parent / "backup").resolve()))
-
-
     def browse_save_folder(self):
-        current_dir = self.lineEdit_bakupPath.text().strip()
-        start_dir = current_dir if current_dir and os.path.isdir(current_dir) else self._default_backup_folder()
+        current_dir = self.ui.backup_path_edit.text().strip()
+        start_dir = (
+            current_dir
+            if current_dir and os.path.isdir(current_dir)
+            else self._default_backup_folder()
+        )
         folder = QFileDialog.getExistingDirectory(self, "Select Save Folder", start_dir)
         if folder:
-            self.lineEdit_bakupPath.setText(os.path.normpath(folder))
-
-
-    def _set_elided_file_label(self, path: str):
-        avail_w = max(60, self.lbl_file.width() - 8)
-        metrics = QFontMetrics(self.lbl_file.font())
-        self.lbl_file.setText(
-            metrics.elidedText(
-                f"File: {os.path.basename(path)}", Qt.ElideMiddle, avail_w)
-        )
-        self.lbl_file.setToolTip(path)
-
-    def _render_preview(self, path: str):
-        self._set_elided_file_label(path)
-        self.lbl_preview.clear()
-
-        rect = self.lbl_preview.contentsRect()
-        target_w = max(120, rect.width() - 4)
-        target_h = max(100, min(rect.height() - 4, 206))
-        cache_key = (self._cache_key(path), target_w, target_h)
-
-        scaled = self._preview_cache.get(cache_key)
-        if scaled is not None:
-            self._preview_cache.move_to_end(cache_key)
-            self.lbl_preview.setPixmap(scaled)
-            return
-
-        pixmap = QPixmap(path)
-        if pixmap.isNull():
-            self.lbl_preview.setText("Cannot load preview")
-            return
-
-        scaled = pixmap.scaled(
-            target_w, target_h, Qt.KeepAspectRatio, Qt.SmoothTransformation
-        )
-        self._preview_cache[cache_key] = scaled
-        if len(self._preview_cache) > self._PREVIEW_CACHE_LIMIT:
-            self._preview_cache.popitem(last=False)
-        self.lbl_preview.setPixmap(scaled)
-
-    def _refresh_current_preview(self):
-        if self._closing or not self._current_preview_path:
-            return
-        self._render_preview(self._current_preview_path)
+            self.ui.backup_path_edit.setText(os.path.normpath(folder))
 
     def on_table_row_selected(self, row: int):
         if self._closing or row < 0 or row >= len(self.table_model.entries):
             return
-        self._pending_preview_row = row
-        self._preview_timer.start()
-
-    def _apply_pending_preview(self):
-        if self._closing:
-            return
-        row = self._pending_preview_row
-        if row is None or row < 0 or row >= len(self.table_model.entries):
-            return
-
-        path = self.table_model.entries[row].path
-        self._current_preview_path = path
-        details = self._get_cached_details(path) or {
-            "has_gps": False,
-            "vido": "--",
-            "kinhdo": "--",
-            "device": "--",
-        }
-
-        self._render_preview(path)
-        self.lbl_gps_details.setText(
-            f"Status:    {'GPS Found' if details['has_gps'] else 'No GPS'}\n"
-            f"Latitude:  {details['vido']}\n"
-            f"Longitude: {details['kinhdo']}\n"
-            f"Device:    {details['device']}"
-        )
+        self.preview.schedule(self.table_model.entries[row].path)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if not self._closing:
-            QTimer.singleShot(0, self._refresh_current_preview)
+            QTimer.singleShot(0, self.preview.refresh)
 
     def closeEvent(self, event):
         self._closing = True
-        self._preview_timer.stop()
+        self.preview.shutdown()
         if self._worker_thread is not None and self._worker_thread.isRunning():
             if self._worker is not None:
                 try:
@@ -539,7 +450,6 @@ class App(QMainWindow):
             self._worker_thread.quit()
             self._worker_thread.wait(2000)
         super().closeEvent(event)
-
 
     def _collect_entries(self, rows: list[int]) -> list[tuple[int, str, str]]:
         entries = []
@@ -558,36 +468,31 @@ class App(QMainWindow):
             return
 
         entries = self._collect_entries(rows)
-        targets, skipped_count = filter_gps_entries(
-            entries, self._get_cached_details)
-
-        if not targets:
-            self.progressBar.setRange(0, 1)
-            self.progressBar.setValue(1)
-            self.label_7.setText(
-                f"Skipped all ({skipped_count} images had no GPS)")
-            QMessageBox.information(
-                self, "Info", "No images with GPS to process.")
-            return
-
-        backup_enabled = hasattr(self, "ckbox_backup") and self.ckbox_backup.isChecked()
-        backup_dir = (
-            self.lineEdit_bakupPath.text().strip() or self._default_backup_folder()
-            if backup_enabled
-            else ""
+        job = self.strip_coord.build_config(
+            entries=entries,
+            delete_gps_only=self.ui.chk_delete_gps_only.isChecked(),
+            backup_enabled=self.ui.chk_backup.isChecked(),
+            raw_backup_dir=self.ui.backup_path_edit.text(),
         )
 
+        if not job.targets:
+            self.progressBar.setRange(0, 1)
+            self.progressBar.setValue(1)
+            self.ui.status_label.setText(f"Skipped all ({job.skipped_count} images had no GPS)")
+            QMessageBox.information(self, "Info", "No images with GPS to process.")
+            return
+
         self._set_busy(True)
-        self.progressBar.setRange(0, len(targets))
+        self.progressBar.setRange(0, len(job.targets))
         self.progressBar.setValue(0)
 
         self._worker_thread = QThread(self)
         self._worker = StripWorker(
-            targets=targets,
-            skipped_count=skipped_count,
-            delete_gps_only=self.ckbox_delOnly.isChecked(),
-            backup=backup_enabled,
-            backup_dir=backup_dir,
+            targets=job.targets,
+            skipped_count=job.skipped_count,
+            delete_gps_only=job.delete_gps_only,
+            backup=job.backup_enabled,
+            backup_dir=job.backup_dir,
         )
         self._worker.moveToThread(self._worker_thread)
 
@@ -608,26 +513,33 @@ class App(QMainWindow):
             return
         entry = self.table_model.entries[row]
         path = entry.path
-        gps_removed_in_place = in_place and status_text == "GPS Removed"
-        if gps_removed_in_place:
-            self._mark_cache_gps_removed(path)
-            self._invalidate_preview_cache_for_path(path)
-        self.table_model.update_strip_result(
-            row, gps_status, status_text, has_gps_after=not gps_removed_in_place
-        )
-        if (
-            self._current_preview_path is not None
-            and self._cache_key(path) == self._cache_key(self._current_preview_path)
-        ):
-            self._pending_preview_row = row
-            self._apply_pending_preview()
+        ok = not status_text.startswith("Error")
+        normalized_gps, has_gps_after = compute_post_strip_state(ok, status_text, in_place)
 
+        if ok and in_place and status_text == "GPS Removed":
+            self._metadata_cache.mark_gps_removed(path)
+        elif ok:
+            self._metadata_cache.invalidate(path)
+
+        self.preview.invalidate(path)
+        self.table_model.update_strip_result(
+            row,
+            normalized_gps if ok else gps_status,
+            status_text,
+            has_gps_after=has_gps_after,
+        )
+
+        if (
+            self.preview.current_path is not None
+            and MetadataCache.norm_key(path) == MetadataCache.norm_key(self.preview.current_path)
+        ):
+            self.preview.render_now(path)
 
     def _on_worker_progress(self, current: int, total: int, filename: str):
         if self._closing:
             return
         self.progressBar.setValue(current)
-        self.label_7.setText(f"Processing {current}/{total}: {filename}")
+        self.ui.status_label.setText(f"Processing {current}/{total}: {filename}")
 
     def _on_worker_finished(
         self,
@@ -641,13 +553,12 @@ class App(QMainWindow):
             return
         self._set_busy(False)
 
-        msg = f"Done: {ok_count}/{total} cleaned, {skipped_count} skipped"
-        if backup_error_count > 0:
-            msg += f" | cannot create backup folder ({backup_error_count})"
+        msg = self.strip_coord.format_summary(
+            ok_count, total, skipped_count, backup_error_count
+        )
         if backup_dir:
-            self.label_7.setToolTip(f"Backup folder: {backup_dir}")
-
-        self.label_7.setText(msg)
+            self.ui.status_label.setToolTip(f"Backup folder: {backup_dir}")
+        self.ui.status_label.setText(msg)
 
         if backup_error_count > 0:
             QMessageBox.warning(
@@ -656,7 +567,6 @@ class App(QMainWindow):
                 f"Cannot create backup folder ({backup_error_count} file(s) failed).\n"
                 f"Path: {backup_dir or '(default)'}",
             )
-
 
     def _cleanup_worker_thread(self):
         if self._worker_thread is not None:
@@ -676,8 +586,7 @@ class App(QMainWindow):
         if total == 0:
             return
         entries = self._collect_entries(list(range(total)))
-        ready_entries, _ = filter_gps_entries(
-            entries, self._get_cached_details)
+        ready_entries, _ = filter_gps_entries(entries, self._get_cached_details)
         if not ready_entries:
             QMessageBox.information(self, "Info", "No images with GPS found.")
             return
