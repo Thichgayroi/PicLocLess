@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import sys
 from typing import Optional
 
 from PyQt5 import uic
@@ -23,6 +24,20 @@ from process_core import (
     strip_gps_from_image,
 )
 from strip_coordinator import MetadataCache, StripCoordinator, compute_post_strip_state
+
+
+def _runtime_base_dir() -> Path:
+    """Thư mục gốc khi chạy bản build PyInstaller hoặc chạy dev."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return Path(__file__).resolve().parent.parent
+
+
+def _app_data_dir() -> Path:
+    """Thư mục lưu dữ liệu ghi ra đĩa (backup) khi chạy .exe."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
 
 
 @dataclass(frozen=True)
@@ -275,7 +290,10 @@ class App(QMainWindow):
         super().__init__()
         ui_path = self._resolve_ui_path()
         uic.loadUi(str(ui_path), self)
-        self.setWindowIcon(QIcon("./UI/icon.png"))
+
+        icon_path = self._resolve_icon_path()
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
         self.ui = UiBindings.from_window(self)
 
         self.image_paths: list[str] = []
@@ -310,8 +328,10 @@ class App(QMainWindow):
 
     @staticmethod
     def _resolve_ui_path() -> Path:
+        base = _runtime_base_dir()
         here = Path(__file__).resolve().parent
         candidates = [
+            base / "UI" / "main.ui",
             here.parent / "UI" / "main.ui",
             here / "UI" / "main.ui",
         ]
@@ -320,9 +340,22 @@ class App(QMainWindow):
                 return candidate
         return candidates[0]
 
-    def _default_backup_folder(self) -> str:
+    @staticmethod
+    def _resolve_icon_path() -> Path:
+        base = _runtime_base_dir()
         here = Path(__file__).resolve().parent
-        return os.path.normpath(str((here.parent / "backup").resolve()))
+        candidates = [
+            base / "UI" / "icon.ico",
+            here.parent / "UI" / "icon.ico",
+            here / "UI" / "icon.ico",
+        ]
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        return candidates[0]
+
+    def _default_backup_folder(self) -> str:
+        return os.path.normpath(str((_app_data_dir() / "backup").resolve()))
 
     def _setup_ui_constraints(self):
         self.lbl_preview.setSizePolicy(

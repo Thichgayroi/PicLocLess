@@ -67,23 +67,23 @@ class PreviewController(QObject):
         self._timer.stop()
 
     def _apply_pending(self) -> None:
-        if self._disabled or not self._pending_path:
-            return
-        path = self._pending_path
-        self._current_path = path
-        details = self._get_details(path) or {
-            "has_gps": False,
-            "vido": "--",
-            "kinhdo": "--",
-            "device": "--",
-        }
-        self._render_pixmap(path)
-        self.lbl_gps_details.setText(
-            f"Status:    {'GPS Found' if details['has_gps'] else 'No GPS'}\n"
-            f"Latitude:  {details['vido']}\n"
-            f"Longitude: {details['kinhdo']}\n"
-            f"Device:    {details['device']}"
-        )
+            if self._disabled or not self._pending_path:
+                return
+            path = self._pending_path
+            self._current_path = path
+            details = self._get_details(path) or {}
+            has_gps = bool(details.get("has_gps", False))
+            vido = details.get("vido", "--")
+            kinhdo = details.get("kinhdo", "--")
+            device = details.get("device", "--")
+
+            self._render_pixmap(path)
+            self.lbl_gps_details.setText(
+                f"Status:    {'GPS Found' if has_gps else 'No GPS'}\n"
+                f"Latitude:  {vido}\n"
+                f"Longitude: {kinhdo}\n"
+                f"Device:    {device}"
+            )
 
     def _set_elided_file_label(self, path: str) -> None:
         avail_w = max(60, self.lbl_file.width() - 8)

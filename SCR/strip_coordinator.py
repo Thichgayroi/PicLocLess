@@ -86,10 +86,7 @@ def compute_post_strip_state(ok: bool, status_text: str, in_place: bool) -> tupl
     """Trả về (gps_status, has_gps_after) sau khi strip."""
     if not ok:
         return "N/A", False
-    if status_text == "GPS Removed" and in_place:
-        return "No", False
     return "No", False
-
 
 class StripCoordinator:
     def __init__(
